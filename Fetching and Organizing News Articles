@@ -1,0 +1,172 @@
+from datetime import datetime, timedelta
+import requests
+from bs4 import BeautifulSoup
+import pandas as pd
+import time
+import numpy as np
+import re
+from nltk.sentiment import SentimentIntensityAnalyzer
+import nltk
+
+import yfinance as yf
+from datetime import date
+
+
+# Fetching and Organizing News Articles by Segment for the Last Year
+
+def fetch_news_for_segment(segment, keywords, NO_DAYS_NEWS_COLLECTION=365, retries=3, delay=5):
+    """
+    Segment: 
+    
+    """
+    news_list = []
+    for keyword in keywords:
+        print(f"Fetching news for segment: {segment} for keyword: {keyword}")
+        url = f"https://news.google.com/rss/search?q={keyword}&hl=en-IN&gl=IN&ceid=IN:en"
+        for attempt in range(retries):
+            try:
+                response = requests.get(url, timeout=10)
+                response.raise_for_status()
+                soup = BeautifulSoup(response.content, 'xml')
+                news_articles = soup.find_all('item')
+                for article in news_articles:
+                    pub_date = datetime.strptime(article.pubDate.text, "%a, %d %b %Y %H:%M:%S %Z")
+                    if pub_date >= datetime.now() - timedelta(days=NO_DAYS_NEWS_COLLECTION):
+                        title = article.title.text
+                        news_list.append((pub_date.date(), segment, keyword, title, 'Google News'))
+                break
+            except requests.exceptions.RequestException as e:
+                print(f"Attempt {attempt + 1} failed for {keyword}: {e}")
+                time.sleep(delay)
+        else:
+            print(f"Failed to fetch news for keyword: {keyword} after {retries} attempts.")
+
+    return news_list
+
+
+
+
+
+%%time
+segments = {
+    'Bonus': ['any Bonus announcement news for ', 'any Stock split news for '],
+    'Dividend': ['any Dividend declaration new for '],
+    'Bulk/Block deals': ['any bulk or block deals for ', 'any big player bought a stake in '],
+    'bulk sell': ['any bulk or block sell in ','any big player sold a stake of '],
+    'recommendation_buy': ['any news on buy ratings upgraded for ', 'any news where promoters have increased their stake in ', 'whether experts are bullish on '],
+    'recommendation_sell': ['any news for sell ratings downgraded to sell for ', 'any news where propoters have sold their stake in ', 'whether experts are bearish on '],
+    'Profit declaration': ['any news on Profit reports for '],
+    'Loss declaration': ['any news on reporting loss for ','any news on profit decline declaration for '],
+    'acquisition declaration': ['any news for new acquisition for '],
+}
+
+all_news = []
+
+## Gettign the scripts list..
+df1 = pd.read_csv("Script_name.csv")
+scripts_lst = df1['Full Name'].unique()
+
+cnt = 1
+
+for each_script in scripts_lst:
+    for segment, keywords in segments.items():
+        for keyword in keywords:
+            news_articles = fetch_news_for_segment(segment, [keyword + each_script],NO_DAYS_NEWS_COLLECTION=10)
+            for article in news_articles:
+                all_news.append({
+                    'Date': article[0],
+                    'Script': each_script,
+                    'Segment': article[1],
+                    'keyword':keyword,
+                    'Keyword_detailed': article[2],   
+                    'News': article[3],      
+                    'Source': article[4]     
+                })
+
+    
+    print ("script loop completed {} of total {}".format(cnt,len(scripts_lst)))
+    
+    cnt = cnt+1
+    
+new_df = pd.DataFrame(all_news)
+
+
+try:
+    old_df = pd.read_csv('news_data.csv')
+    combined_df = pd.concat([old_df, new_df])
+    combined_df = combined_df.drop_duplicates(subset=['Segment', 'Keyword','Script' ,'News'])
+except FileNotFoundError:
+    combined_df = new_df
+    
+    
+combined_df.to_csv('news_data.csv', index=False)
+
+
+
+## Getting the IPO DATA
+
+segments = { 'ipo declaration':['new ipo launched today', 'give the list of ipos to come and by when'],
+    'ipo over subscribed status':['ipo has oversubscribed on day1','ipo has oversubscribed on day2','ipo has oversubscribed on day3','ipo has oversubscribed on the final day' ],
+    'ipo super high grey premium':['ipo having super high grey premium (GMP)','ipo decline in GMP', 'ipo with low GMP'],
+    'ipo getting slower response':['this ipo has got a very slow response', 'ipo having negative ratings and should be avoided'],
+    'ipo must buy recommendation':['this ipo is expected to list with super high premiums on listing day'],
+    'live updates of GMP':['live updates of ipo subscription', 'live updates of ipo GMP'],        
+    'sme ipo updates':['live updates of sme ipo subscription', 'live updates of sme ipo GMP']       }
+
+
+all_news = []
+
+for segment, keywords in segments.items():
+    for keyword in keywords:
+        news_articles = fetch_news_for_segment(segment, [keyword],NO_DAYS_NEWS_COLLECTION=365)
+        for article in news_articles:
+            all_news.append({
+                'Date': article[0],      
+                'Segment': article[1],   
+                'Keyword': article[2],   
+                'News': article[3],      
+                'Source': article[4]     
+            })
+
+
+new_df = pd.DataFrame(all_news)
+
+
+try:
+    old_df = pd.read_csv('ipo_newsdata.csv')
+    combined_df = pd.concat([old_df, new_df])
+    combined_df = combined_df.drop_duplicates(subset=['Segment', 'Keyword', 'News'])
+except FileNotFoundError:
+    combined_df = new_df
+    
+    
+combined_df.to_csv('ipo_newsdata.csv', index=False)
+
+
+
+## Clean News data to keep only the relevant NEWS data
+def check_keyword_match(news_text, keywords):
+    # Normalize both news text and keywords to lowercase for case-insensitive comparison
+    news_text = news_text.lower()
+    for keyword in keywords.split(','):
+        if keyword.strip() != "":       
+            if keyword.strip().lower() in news_text:
+                return "Match"
+    return "Not Match"
+
+
+OUTPUT_FILE = 'news_data.csv'
+
+df_script = pd.read_csv('Script_name.csv')
+df_script = df_script.fillna("")
+df_script['keywords_lst'] = df_script['Keyword1']+"," + df_script['Keyword2']+"," + df_script['Keyword3']+"," + df_script['Keyword4']+"," + df_script['Keyword5']
+
+df_existing = pd.read_csv(OUTPUT_FILE)
+df_existing = df_existing.merge(df_script[['Full Name','keywords_lst']].rename({'Full Name':'Script'},axis=1), on = ['Script'], how = 'left').drop_duplicates()
+df_existing['keywords_lst'] = df_existing['keywords_lst'].fillna("")
+df_existing['script_mapped'] = df_existing.apply(lambda row: check_keyword_match(row['News'], row['keywords_lst']), axis=1)
+df_existing = df_existing[df_existing['script_mapped'] == 'Match']
+df_existing.to_csv("News_data_cleaned.csv")
+
+
+
